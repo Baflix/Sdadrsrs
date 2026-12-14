@@ -1278,6 +1278,102 @@
         }, false);
 
         /* =====================================================
+           🔥 POSTER FALLBACK SYSTEM (NEW)
+           ===================================================== */
+        // Placeholder SVG (inline data URI - network লাগবে না, সবসময় কাজ করবে)
+        const POSTER_PLACEHOLDER = "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(`
+            <svg xmlns="http://www.w3.org/2000/svg" width="400" height="600" viewBox="0 0 400 600">
+                <defs>
+                    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#1a2332"/>
+                        <stop offset="100%" stop-color="#0a0e1a"/>
+                    </linearGradient>
+                </defs>
+                <rect width="400" height="600" fill="url(#g)"/>
+                <g fill="#3b82f6" opacity="0.5">
+                    <circle cx="200" cy="260" r="52" fill="none" stroke="#3b82f6" stroke-width="3" opacity="0.4"/>
+                    <polygon points="185,238 185,282 222,260" fill="#3b82f6"/>
+                </g>
+                <text x="200" y="350" font-family="Arial, sans-serif" font-size="16" fill="#64748b" text-anchor="middle" font-weight="600" letter-spacing="2">NO POSTER</text>
+                <text x="200" y="375" font-family="Arial, sans-serif" font-size="11" fill="#475569" text-anchor="middle" letter-spacing="1">TG MASTER</text>
+            </svg>
+        `);
+
+        /**
+         * পোস্টার লোড ব্যর্থ হলে backup URL গুলো একে একে try করে।
+         * সব fail করলে placeholder দেখায়।
+         *
+         * Admin panel থেকে এই ফিল্ডগুলো সাপোর্ট করবে:
+         *   poster          → primary URL
+         *   posterBackups[] → backup URL array
+         *
+         * অথবা combined:
+         *   posters[]       → primary + backups একসাথে array
+         */
+        function handlePosterError(imgEl) {
+            // recursion বন্ধ করতে
+            if (imgEl.dataset.fallbackDone === "1") return;
+
+            let backups = [];
+            try {
+                backups = JSON.parse(imgEl.dataset.backups || "[]");
+            } catch (e) {
+                backups = [];
+            }
+
+            const tried = parseInt(imgEl.dataset.tried || "0", 10);
+
+            if (tried < backups.length) {
+                const nextUrl = backups[tried];
+                imgEl.dataset.tried = String(tried + 1);
+                if (nextUrl && typeof nextUrl === "string" && nextUrl.trim()) {
+                    imgEl.src = nextUrl;
+                } else {
+                    // খালি থাকলে পরেরটা
+                    handlePosterError(imgEl);
+                }
+            } else {
+                // সব fail — placeholder
+                imgEl.dataset.fallbackDone = "1";
+                imgEl.onerror = null;
+                imgEl.src = POSTER_PLACEHOLDER;
+                imgEl.classList.add("poster-placeholder");
+            }
+        }
+        // গ্লোবালি এক্সপোজ (inline onerror থেকে কল করার জন্য)
+        window.handlePosterError = handlePosterError;
+
+        /**
+         * movie object থেকে primary + backups combine করে HTML attribute তৈরি
+         */
+        function buildPosterAttrs(movie) {
+            const primary = (movie?.poster || "").trim();
+            let backups = [];
+
+            // posterBackups array
+            if (Array.isArray(movie?.posterBackups)) {
+                backups = movie.posterBackups.filter(u => typeof u === "string" && u.trim());
+            }
+
+            // posters array (combined) — যদি থাকে
+            if (Array.isArray(movie?.posters)) {
+                const combined = movie.posters.filter(u => typeof u === "string" && u.trim());
+                // primary যদি posters-এ থাকে, সেটা বাদ দিয়ে বাকিগুলো backup
+                const withoutPrimary = combined.filter(u => u !== primary);
+                backups = [...backups, ...withoutPrimary];
+            }
+
+            // duplicate remove
+            backups = [...new Set(backups)].filter(u => u !== primary);
+
+            const backupJson = JSON.stringify(backups).replace(/'/g, "&#39;");
+            return {
+                primary: primary || POSTER_PLACEHOLDER,
+                dataAttrs: `data-backups='${backupJson}' data-tried="0"`
+            };
+        }
+
+        /* =====================================================
            🔥 VISIT TRACKING
            ===================================================== */
         async function trackVisit() {
@@ -1779,6 +1875,8 @@
                 id: movie.id,
                 title: movie.title || "Untitled",
                 poster: movie.poster || "",
+                posterBackups: movie.posterBackups || [],
+                posters: movie.posters || [],
                 category: movie.category || "General",
                 quality: movie.quality || "HD",
                 link: movie.link || "",
@@ -1849,13 +1947,19 @@
                     btnHTML = `<button class="history-action-btn" data-id="${item.id}">🔒 Unlock (${currentAds}/${REQUIRED_ADS})</button>`;
                 }
 
+                const posterAttrs = buildPosterAttrs(item);
+
                 const card = document.createElement("div");
                 card.className = "history-card fade-in-card";
                 card.id = `history-card-${item.id}`;
                 card.innerHTML = `
                     <div class="poster-container">
                         <span class="movie-badge">${item.category}</span>
-                        <img src="${item.poster}" alt="${item.title}" loading="lazy">
+                        <img src="${posterAttrs.primary}"
+                             alt="${escapeHtml(item.title)}"
+                             ${posterAttrs.dataAttrs}
+                             onerror="handlePosterError(this)"
+                             loading="lazy">
                         ${overlayHTML}
                     </div>
                     <div class="movie-info">
@@ -2013,7 +2117,7 @@
                     const wrapper = document.getElementById("sliderWrapper");
                     wrapper.innerHTML = data.banners.map(item => {
                         if (typeof item === "string") {
-                            return `<div class="swiper-slide"><img src="${item}" alt="Banner"></div>`;
+                            return `<div class="swiper-slide"><img src="${item}" alt="Banner" onerror="this.style.display='none'"></div>`;
                         }
                         const url = item.url || "";
                         const title = item.title || "";
@@ -2026,7 +2130,7 @@
                         ` : "";
                         return `
                             <div class="swiper-slide">
-                                <img src="${url}" alt="Banner">
+                                <img src="${url}" alt="Banner" onerror="this.style.display='none'">
                                 ${overlayHTML}
                             </div>
                         `;
@@ -2245,6 +2349,8 @@
             const commentsCount = movie.commentsCount || 0;
             const userLiked = userLikesCache[movie.id] === true;
 
+            const posterAttrs = buildPosterAttrs(movie);
+
             let buttonHTML;
             if (isAdBlocked && !isUnlocked) {
                 buttonHTML = `<button class="action-btn blocked" data-id="${movie.id}">🚫 Ad Blocker Detected — Tap to Fix</button>`;
@@ -2273,7 +2379,11 @@
             return `
                 <div class="poster-container" style="height:${posterHeight};">
                     <span class="movie-badge">${movie.category || 'General'}</span>
-                    <img src="${movie.poster}" alt="${movie.title}" loading="lazy">
+                    <img src="${posterAttrs.primary}"
+                         alt="${escapeHtml(movie.title || '')}"
+                         ${posterAttrs.dataAttrs}
+                         onerror="handlePosterError(this)"
+                         loading="lazy">
                     ${overlayHTML}
                 </div>
                 <div class="movie-info">
